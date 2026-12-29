@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::error::Error;
 use std::io::{self, Write};
 use std::{env, process};
@@ -9,10 +10,13 @@ const DEFAULT_WORD_COUNT: usize = 5;
 const SPOOK_LINES: &str = include_str!("spook.lines");
 
 fn word_list() -> Vec<&'static str> {
+    let mut seen = HashSet::new();
     SPOOK_LINES
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
+        // Keep the first spelling of repeated entries, including case variants.
+        .filter(|line| seen.insert(line.to_lowercase()))
         .collect()
 }
 
@@ -25,14 +29,11 @@ fn random_words<R: rand::Rng + ?Sized>(
         return Err("spook word list is empty");
     }
 
-    let mut selected = Vec::with_capacity(word_count);
-    for _ in 0..word_count {
-        if let Some(word) = words.choose(rng) {
-            selected.push(*word);
-        }
+    if word_count > words.len() {
+        return Err("not enough distinct words in spook word list");
     }
 
-    Ok(selected)
+    Ok(words.choose_multiple(rng, word_count).copied().collect())
 }
 
 fn spook(mut output: impl Write) -> io::Result<()> {
@@ -87,7 +88,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{rngs::StdRng, SeedableRng};
+    use rand::{SeedableRng, rngs::StdRng};
 
     #[test]
     fn word_list_is_not_empty_or_padded() {
@@ -99,11 +100,38 @@ mod tests {
     }
 
     #[test]
+    fn random_words_can_draw_every_distinct_entry_once() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let expected: HashSet<_> = SPOOK_LINES
+            .lines()
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        assert_eq!(word_list().len(), expected.len());
+        let words = random_words(&mut rng, expected.len()).unwrap();
+        let actual: HashSet<_> = words.iter().map(|word| word.to_lowercase()).collect();
+
+        assert_eq!(words.len(), expected.len());
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn random_words_rejects_more_than_the_distinct_entries() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let count = word_list().len();
+        assert!(random_words(&mut rng, count + 1).is_err());
+        assert!(random_words(&mut rng, 0).unwrap().is_empty());
+    }
+
+    #[test]
     fn random_words_uses_requested_count() {
         let mut rng = StdRng::seed_from_u64(42);
         let words = random_words(&mut rng, DEFAULT_WORD_COUNT).unwrap();
 
         assert_eq!(DEFAULT_WORD_COUNT, words.len());
-        assert!(words.iter().all(|word| word_list().contains(word)));
+        let available = word_list();
+        assert!(words.iter().all(|word| available.contains(word)));
     }
 }
